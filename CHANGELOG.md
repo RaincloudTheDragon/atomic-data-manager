@@ -1,3 +1,9 @@
+## [v2.17.3] - 2026-12-01
+
+### Fixes
+
+- Clean / Smart Select: Geometry Nodes material users resolve by datablock identity so local namesake leftovers clean in one pass.
+
 ## [v2.17.2] - 2026-11-16
 
 ### Fixes
