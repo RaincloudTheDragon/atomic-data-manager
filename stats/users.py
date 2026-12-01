@@ -262,6 +262,22 @@ def _resolve_material(material_key, material=None):
         return None
 
 
+def _resolve_node_group(node_group_key, node_group=None):
+    """
+    Resolve a NodeTree datablock from an explicit tree or a name key.
+
+    Prefer passing ``node_group`` when a modifier/owner already holds the pointer; local/linked Geometry Nodes leftovers often share a name (``scan`` vs linked ``scan``), and bpy.data.node_groups[name] is ambiguous.
+    """
+    if node_group is not None:
+        return node_group
+    if isinstance(node_group_key, bpy.types.NodeTree):
+        return node_group_key
+    try:
+        return bpy.data.node_groups[node_group_key]
+    except (KeyError, AttributeError, TypeError):
+        return None
+
+
 def material_from_ptr(id_ptr):
     """Find a Material by as_pointer() string (decimal or 0x hex)."""
     if not id_ptr:
@@ -299,12 +315,14 @@ def begin_material_session_build():
     }
 
 
-def _material_session_ng_has_material(state, ng_name, material):
-    """Memoized node_group_has_material_by_ref for incremental session build."""
-    key = (ng_name, id(material))
+def _material_session_ng_has_material(state, ng, material):
+    """Memoized node_group_has_material_by_ref for incremental session build (pointer-keyed)."""
+    key = (id(ng), id(material))
     memo = state['ng_has_material_memo']
     if key not in memo:
-        memo[key] = node_group_has_material_by_ref(ng_name, material)
+        memo[key] = node_group_has_material_by_ref(
+            ng.name, material, node_group=ng
+        )
     return memo[key]
 
 
@@ -392,12 +410,14 @@ def step_material_session_build(state, batch_size=MATERIAL_SESSION_OBJECT_BATCH)
                                 ng = compat.get_geometry_nodes_modifier_node_group(
                                     modifier
                                 )
-                                if ng is None or ng.name in state['visited_gn_roots']:
+                                # Visit by pointer: local/linked roots can share a name.
+                                ng_id = id(ng) if ng is not None else None
+                                if ng is None or ng_id in state['visited_gn_roots']:
                                     continue
-                                state['visited_gn_roots'].add(ng.name)
+                                state['visited_gn_roots'].add(ng_id)
                                 for material in state['materials']:
                                     if _material_session_ng_has_material(
-                                        state, ng.name, material
+                                        state, ng, material
                                     ):
                                         state['gn_material_ids'].add(id(material))
             elapsed = time.perf_counter() - t0
@@ -445,11 +465,11 @@ def _build_material_rna_session():
     gn_material_ids = set()
     ng_has_material_memo = {}
 
-    def _ng_has_material(ng_name, material):
-        key = (ng_name, id(material))
+    def _ng_has_material(ng, material):
+        key = (id(ng), id(material))
         if key not in ng_has_material_memo:
             ng_has_material_memo[key] = node_group_has_material_by_ref(
-                ng_name, material
+                ng.name, material, node_group=ng
             )
         return ng_has_material_memo[key]
 
@@ -475,11 +495,13 @@ def _build_material_rna_session():
             # Per-object Material socket overrides (must not skip via visited_gn_roots)
             _add_materials_from_gn_modifier_inputs(modifier, gn_material_ids)
             ng = compat.get_geometry_nodes_modifier_node_group(modifier)
-            if ng is None or ng.name in visited_gn_roots:
+            # Visit by pointer: local/linked Geometry Nodes leftovers can share a name.
+            ng_id = id(ng) if ng is not None else None
+            if ng is None or ng_id in visited_gn_roots:
                 continue
-            visited_gn_roots.add(ng.name)
+            visited_gn_roots.add(ng_id)
             for material in bpy.data.materials:
-                if _ng_has_material(ng.name, material):
+                if _ng_has_material(ng, material):
                     gn_material_ids.add(id(material))
 
     return {
@@ -1112,7 +1134,10 @@ def material_geometry_nodes(material_key, material=None):
                     ng = compat.get_geometry_nodes_modifier_node_group(modifier)
                     if ng:
                         # Material embedded in the node tree / nested groups
-                        if node_group_has_material_by_ref(ng.name, material):
+                        # Pass the modifier's NG pointer; name-only lookup would hit a local leftover that shares the linked group's name.
+                        if node_group_has_material_by_ref(
+                            ng.name, material, node_group=ng
+                        ):
                             users.append(obj.name)
 
     return distinct(users)
@@ -1136,14 +1161,18 @@ def material_node_groups(material_key, material=None):
         # Skip library-linked and override node groups
         if compat.is_library_or_override(node_group):
             continue
-        # Use the by_ref version to avoid name collision issues with linked materials
-        if node_group_has_material_by_ref(node_group.name, material):
+        # Pass the iterated NG pointer so local/linked same-name trees stay distinct
+        if node_group_has_material_by_ref(
+            node_group.name, material, node_group=node_group
+        ):
             # This node group contains the material, check if the node group is used
             # Check usage contexts in order of likelihood, return early when found
             
             # First check: is it used in Geometry Nodes modifiers? (most common case)
             # Note: material_geometry_nodes() already checks this, but we verify here too
-            obj_users = node_group_objects(node_group.name)
+            obj_users = node_group_objects(
+                node_group.name, node_group=node_group
+            )
             if obj_users:
                 return obj_users  # Return immediately - material is used
             
@@ -1213,8 +1242,10 @@ def material_node_groups_list(material_key):
         # Skip library-linked and override node groups
         if compat.is_library_or_override(node_group):
             continue
-        # Use the by_ref version to avoid name collision issues with linked materials
-        if node_group_has_material_by_ref(node_group.name, material):
+        # Pass the iterated NG pointer so local/linked same-name trees stay distinct
+        if node_group_has_material_by_ref(
+            node_group.name, material, node_group=node_group
+        ):
             users.append(node_group.name)
     
     return distinct(users)
@@ -1423,14 +1454,17 @@ def node_group_worlds(node_group_key):
     return distinct(users)
 
 
-def node_group_objects(node_group_key):
+def node_group_objects(node_group_key, node_group=None):
     # returns a list of object keys that use this node group via Geometry Nodes modifiers
+    # Prefer ``node_group`` when known; local/linked leftovers can share a name.
 
     users = []
-    node_group = bpy.data.node_groups[node_group_key]
+    node_group = _resolve_node_group(node_group_key, node_group)
+    if node_group is None:
+        return []
 
-    # node groups that use this node group
-    node_group_users = node_group_node_groups(node_group_key)
+    # node groups that use this node group (name list; nested path still name-based)
+    node_group_users = node_group_node_groups(node_group.name)
 
     # Import compat module for version-safe geometry nodes access
     from ..utils import compat
@@ -1441,7 +1475,8 @@ def node_group_objects(node_group_key):
                 if compat.is_geometry_nodes_modifier(modifier):
                     ng = compat.get_geometry_nodes_modifier_node_group(modifier)
                     if ng:
-                        if ng.name == node_group.name or ng.name in node_group_users:
+                        # Identity first so a linked modifier NG does not count as a user of a local leftover that only shares its name.
+                        if ng == node_group or ng.name in node_group_users:
                             users.append(obj.name)
 
     return distinct(users)
@@ -1611,14 +1646,14 @@ def _check_node_input_sockets_for_material_by_ref(node, material):
     return False
 
 
-def node_group_has_material_by_ref(node_group_key, material):
+def node_group_has_material_by_ref(node_group_key, material, node_group=None):
     # returns true if a node group contains this material (directly or nested)
-    # Takes material datablock directly to avoid name collision issues with linked materials
+    # Takes material datablock directly to avoid name collision issues with linked materials.
+    # Prefer ``node_group`` when known; bpy.data.node_groups[name] is ambiguous for local/linked namesakes.
 
     has_material = False
-    try:
-        node_group = bpy.data.node_groups[node_group_key]
-    except (KeyError, AttributeError):
+    node_group = _resolve_node_group(node_group_key, node_group)
+    if node_group is None:
         return False
     
     if not material:
@@ -1738,8 +1773,12 @@ def node_group_has_material_by_ref(node_group_key, material):
                 if not has_material and hasattr(node, 'node_tree'):
                     try:
                         if node.node_tree:
+                            # Pass nested tree pointer; name-only would mis-hit namesakes
                             has_material = node_group_has_material_by_ref(
-                                node.node_tree.name, material)
+                                node.node_tree.name,
+                                material,
+                                node_group=node.node_tree,
+                            )
                     except (KeyError, AttributeError, ReferenceError, RuntimeError):
                         continue  # Skip invalid node groups
 
