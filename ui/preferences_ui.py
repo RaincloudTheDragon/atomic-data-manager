@@ -28,6 +28,7 @@ import os
 from bpy.utils import register_class
 from ..utils import compat
 from .. import config
+from .. import rainys_repo_deployer
 import sys
 # updater removed in Blender 4.5 extension format
 
@@ -846,7 +847,11 @@ class ATOMIC_PT_preferences_panel(bpy.types.AddonPreferences):
 
         separator = layout.row()  # extra space
 
-        # updater UI removed
+        # Opt-in deploy for Rainy's Extensions catalog remote
+        rainys_repo_deployer.draw_preferences(
+            layout,
+            operator_id="atomic.deploy_rainys_repo",
+        )
 
         # update config with any new preferences
         copy_prefs_to_config(None, None)

@@ -29,8 +29,10 @@ from .utils import compat
 from . import ops
 from . import ui
 from .ui import inspect_ui
-from . import rainys_repo_bootstrap
+from . import rainys_repo_deployer
 
+# Host-unique Deploy operator class returned by rainys_repo_deployer.register()
+_rainys_repo_deploy_op = None
 
 # Atomic Data Manager Properties
 class ATOMIC_PG_main(bpy.types.PropertyGroup):
@@ -319,15 +321,19 @@ def register():
     bpy.app.handlers.undo_pre.append(_on_undo_pre)
     bpy.app.handlers.load_pre.append(_load_pre_end_taskbar)
     bpy.app.handlers.load_post.append(_load_post_invalidate_storage)
-    
-    # bootstrap Rainy's Extensions repository
-    rainys_repo_bootstrap.register()
+
+    # Opt-in Rainy's Extensions Deploy operator (prefs UI only; no auto-run)
+    global _rainys_repo_deploy_op
+    _rainys_repo_deploy_op = rainys_repo_deployer.register(
+        "atomic.deploy_rainys_repo"
+    )
 
 
 def unregister():
-    # bootstrap unregistration
-    rainys_repo_bootstrap.unregister()
-    
+    global _rainys_repo_deploy_op
+    rainys_repo_deployer.unregister(_rainys_repo_deploy_op)
+    _rainys_repo_deploy_op = None
+
     # Remove undo handler
     if _on_undo_pre in bpy.app.handlers.undo_pre:
         bpy.app.handlers.undo_pre.remove(_on_undo_pre)

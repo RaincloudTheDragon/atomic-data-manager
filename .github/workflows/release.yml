@@ -125,7 +125,7 @@ jobs:
           # testdata/ holds local .blend fixtures for development; never include in release zips
 
           # Copy top-level files if they exist
-          for file in __init__.py rainys_repo_bootstrap.py blender_manifest.toml README.md CHANGELOG.md LICENSE.txt config.py; do
+          for file in __init__.py blender_manifest.toml README.md CHANGELOG.md LICENSE.txt config.py; do
             if [ -f "$file" ]; then
               cp "$file" "$ADDON_DIR"/
             else
@@ -134,7 +134,7 @@ jobs:
           done
 
           # Copy packages
-          for dir in ops ui stats utils; do
+          for dir in ops ui stats utils rainys_repo_deployer; do
             if [ -d "$dir" ]; then
               cp -r "$dir" "$ADDON_DIR"/
             else

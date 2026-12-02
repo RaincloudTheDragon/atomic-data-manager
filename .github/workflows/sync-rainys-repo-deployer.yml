@@ -1,0 +1,83 @@
+# Vendor rainys_repo_deployer from rainys-blender-extensions GitHub Releases.
+name: Sync rainys_repo_deployer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Override pin (leave empty to use deps/rainys_repo_deployer.version)"
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - deps/rainys_repo_deployer.version
+  push:
+    branches: [main, master]
+    paths:
+      - deps/rainys_repo_deployer.version
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version pin
+        id: pin
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER=$(tr -d '[:space:]' < deps/rainys_repo_deployer.version)
+          fi
+          if [ -z "$VER" ]; then
+            echo "Empty version pin" >&2
+            exit 1
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Using rainys_repo_deployer ${VER}"
+
+      - name: Download and extract vendor zip
+        env:
+          VER: ${{ steps.pin.outputs.version }}
+        run: |
+          TAG="rainys-repo-deployer-v${VER}"
+          ASSET="rainys_repo_deployer-${VER}.zip"
+          URL="https://github.com/RaincloudTheDragon/rainys-blender-extensions/releases/download/${TAG}/${ASSET}"
+          mkdir -p /tmp/rainys_repo_sync
+          curl -fsSL -o "/tmp/rainys_repo_sync/${ASSET}" "$URL"
+          rm -rf rainys_repo_deployer
+          unzip -q "/tmp/rainys_repo_sync/${ASSET}" -d /tmp/rainys_repo_sync/out
+          # Zip root is rainys_repo_deployer/
+          if [ -d /tmp/rainys_repo_sync/out/rainys_repo_deployer ]; then
+            cp -a /tmp/rainys_repo_sync/out/rainys_repo_deployer .
+          else
+            echo "Vendor zip missing rainys_repo_deployer/ root" >&2
+            find /tmp/rainys_repo_sync/out -maxdepth 2 -type d
+            exit 1
+          fi
+          # Keep pin file in sync when dispatch overrides version.
+          echo "$VER" > deps/rainys_repo_deployer.version
+
+      - name: Commit sync changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A rainys_repo_deployer deps/rainys_repo_deployer.version
+          if git diff --cached --quiet; then
+            echo "rainys_repo_deployer already up to date."
+            exit 0
+          fi
+          git commit -m "Sync rainys_repo_deployer ${{ steps.pin.outputs.version }} from catalog release"
+          git status --short
+
+      - name: Push changes
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        run: |
+          git push
+          git log -1 --oneline
